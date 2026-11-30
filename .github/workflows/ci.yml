@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
+      - "c_fortran_ref/**"
+      - "tools/**"
+      - "benchmarks/**"
+      - "LICENSE*"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
+      - "c_fortran_ref/**"
+      - "tools/**"
+      - "benchmarks/**"
+      - "LICENSE*"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-check:
+    name: Rust Unit Tests & Doc Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      run_rust: ${{ steps.changes.outputs.run_rust }}
+
+    steps:
+      - name: Select test matrix
+        id: set-matrix
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo 'matrix={"include":[{"os":"ubuntu-latest","python-version":"3.10"},{"os":"ubuntu-latest","python-version":"3.12"},{"os":"ubuntu-latest","python-version":"3.14"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"os":"ubuntu-latest","python-version":"3.10"},{"os":"ubuntu-latest","python-version":"3.12"},{"os":"ubuntu-latest","python-version":"3.14"},{"os":"macos-15","python-version":"3.12"},{"os":"macos-15","python-version":"3.14"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect Rust changes
+        id: changes
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            CHANGED=$(git diff --name-only "FETCH_HEAD...HEAD" || true)
+            if [ -n "$CHANGED" ] && ! printf '%s\n' "$CHANGED" | grep -qE '^(rust/|Cargo\.toml$|Cargo\.lock$|pyproject\.toml$|\.github/workflows/ci\.yml$)'; then
+              echo "run_rust=false" >> "$GITHUB_OUTPUT"
+              echo "Skipping Rust unit/doc checks (Python/test-only PR diff)"
+            else
+              echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changes.outputs.run_rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - if: steps.changes.outputs.run_rust == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust workspace unit tests
+        if: steps.changes.outputs.run_rust == 'true'
+        run: cargo test --release --workspace --exclude gaussregular-py
+
+      - name: Check PyO3 bindings & docs
+        if: steps.changes.outputs.run_rust == 'true'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo check --release -p gaussregular-py
+          cargo doc --workspace --exclude gaussregular-py --no-deps
+
+  test:
+    name: Build & Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    needs: [rust-check]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.rust-check.outputs.matrix) }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies and build
+        run: |
+          python -m pip install --upgrade pip maturin numpy pytest
+          pip install --no-build-isolation --no-compile -e .
+
+      - name: Run pytest
+        run: python -B -m pytest -o addopts= -p no:cacheprovider -v tests/

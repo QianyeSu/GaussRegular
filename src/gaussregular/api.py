@@ -93,6 +93,29 @@ def _precision_dtypes(dtype: np.dtype, precision: str) -> tuple[np.dtype, np.dty
     return np.dtype(np.float64), dtype
 
 
+def _prepare_core_input(
+    arr_in: np.ndarray,
+    precision_name: str,
+) -> tuple[np.ndarray, np.dtype, Optional[bool]]:
+    """Return (array_for_core, public_dtype, output_double_override).
+
+    Avoids copying float32/float64 inputs when the requested public output
+    precision differs from the input storage dtype, letting the Pure-Rust
+    double-precision core widen in registers and cast only on write.
+    """
+    in_dtype = np.dtype(arr_in.dtype)
+    _, public_dtype = _precision_dtypes(in_dtype, precision_name)
+    if in_dtype in (np.dtype(np.float32), np.dtype(np.float64)):
+        want_double = public_dtype == np.dtype(np.float64)
+        cur_double = in_dtype == np.dtype(np.float64)
+        output_double = None if want_double == cur_double else want_double
+        return arr_in, public_dtype, output_double
+
+    vals = arr_in.astype(np.float64, copy=False)
+    output_double = False if public_dtype == np.dtype(np.float32) else None
+    return vals, public_dtype, output_double
+
+
 def _is_supported_reduced_grid(attrs: Mapping[str, Any]) -> bool:
     grid_type = str(attrs.get("GRIB_gridType", attrs.get(
         "gridType", ""))).strip().lower()
@@ -146,20 +169,17 @@ class GaussRegularizer:
     **O-grids** (e.g. O320, O640, O1280).  Both grid families carry a ``pl``
     array and use the identical row-wise interpolation path.
 
-    Precision defaults to ``"auto"``: float32 input uses the single-precision
-    C path and returns float32, while float64 input uses the double-precision
-    C path and returns float64. Set ``precision="single"`` or
-    ``precision="double"`` to force a public output precision.
+    Precision defaults to ``"auto"``: float32 input uses the Pure-Rust
+    double-precision path and returns float32, while float64 input uses
+    the Pure-Rust double-precision path and returns float64. Set
+    ``precision="single"`` or ``precision="double"`` to force a public output
+    precision.
 
     Optimisation mode
     -----------------
-    * **Precise (default):** compiled with ``/fp:precise`` (MSVC) or
-        ``-fno-math-errno`` (GCC/Clang).  NaN / missing-value detection is
-        IEEE-754 compliant.  This is the recommended mode.
-    * **Fast-math:** set ``GAUSSREGULAR_FAST_MATH=1`` *before building* the
-        extension (``pip install``), then rebuild.  Adds ``/fp:fast`` or
-        ``-ffast-math``; gives ~15 % throughput gain but relaxes IEEE 754
-        semantics (do not rely on exact NaN propagation).
+    The Pure-Rust double-precision core evaluates all weights, coordinate
+    scaling, and linear blends in IEEE-754 ``f64`` registers with Rayon
+    row-level parallelism above the parallel work threshold.
 
     Parameters
     ----------
@@ -340,8 +360,9 @@ class GaussRegularizer:
         values:
             1-D array of reduced-grid values packed row-by-row from north to
             south.  Length must equal ``sum(pl)``.  Any numeric dtype is
-            accepted (float32, float64, etc.); float32 and float64 arrays keep
-            their dtype through the C path, while other numeric dtypes are
+            accepted (float32, float64, etc.); float32 and float64 arrays are
+            evaluated through the Pure-Rust double-precision path and return
+            the requested output precision, while other numeric dtypes are
             converted through float64 and cast back to the input dtype.
         pl:
             **Points per latitude row** — the ``GRIB_pl`` attribute.  1-D
@@ -417,9 +438,8 @@ class GaussRegularizer:
 
         vals_in = np.asarray(values)
         precision_name = _normalize_precision(precision, default=self.precision)
-        compute_dtype, public_dtype = _precision_dtypes(
-            vals_in.dtype, precision_name)
-        vals = vals_in.astype(compute_dtype, copy=False)
+        vals, public_dtype, output_double = _prepare_core_input(
+            vals_in, precision_name)
         if vals.ndim != 1:
             raise ValueError(
                 "values must be a 1D array with length == sum(pl)")
@@ -429,8 +449,12 @@ class GaussRegularizer:
             raise ValueError(
                 f"values length {vals.size} does not match sum(pl) {expected}")
 
-        out = _core.regularize_values(
-            vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast))
+        if output_double is None:
+            out = _core.regularize_values(
+                vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast))
+        else:
+            out = _core.regularize_values(
+                vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast), output_double)
         if out.dtype != public_dtype:
             out = out.astype(public_dtype, copy=False)
 
@@ -550,9 +574,8 @@ class GaussRegularizer:
 
         arr_in = np.asarray(dataarray.values)
         precision_name = _normalize_precision(precision, default=self.precision)
-        compute_dtype, public_dtype = _precision_dtypes(
-            arr_in.dtype, precision_name)
-        arr = arr_in.astype(compute_dtype, copy=False)
+        arr, public_dtype, output_double = _prepare_core_input(
+            arr_in, precision_name)
         last = arr.shape[-1]
         if last != expected:
             raise ValueError(
@@ -564,18 +587,28 @@ class GaussRegularizer:
         flat = arr.reshape(batch, last)
 
         try:
-            # Prefer batched C path when available to reduce Python overhead.
-            out = _core.regularize_values_batch(
-                flat, pl, missval, nearest_flag, nlon_val, bool(fast)
-            )
+            # Prefer batched Pure-Rust double-precision path to reduce Python overhead.
+            if output_double is None:
+                out = _core.regularize_values_batch(
+                    flat, pl, missval, nearest_flag, nlon_val, bool(fast)
+                )
+            else:
+                out = _core.regularize_values_batch(
+                    flat, pl, missval, nearest_flag, nlon_val, bool(fast), output_double
+                )
         except AttributeError:
             # Fallback for older cores: loop in Python.
             out = np.empty((batch, int(pl.size), nlon_val),
-                           dtype=compute_dtype)
+                           dtype=public_dtype)
             for i in range(batch):
-                out[i] = _core.regularize_values(
-                    flat[i], pl, missval, nearest_flag, nlon_val, bool(fast)
-                )
+                if output_double is None:
+                    out[i] = _core.regularize_values(
+                        flat[i], pl, missval, nearest_flag, nlon_val, bool(fast)
+                    )
+                else:
+                    out[i] = _core.regularize_values(
+                        flat[i], pl, missval, nearest_flag, nlon_val, bool(fast), output_double
+                    )
 
         out = out.reshape(*lead_shape, int(pl.size), nlon_val)
 

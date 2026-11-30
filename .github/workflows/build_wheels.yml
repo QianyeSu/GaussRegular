@@ -2,224 +2,306 @@ name: Build Wheels
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
     branches: [main]
+    paths:
+      - "rust/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pyproject.toml"
+      - ".github/workflows/build_wheels.yml"
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Build full cp39-cp314 matrix (otherwise cp312 smoke test)"
+        type: boolean
+        default: false
+  release:
+    types: [published]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FULL_MATRIX: ${{ github.event_name == 'push' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.full_matrix == true) }}
 
 jobs:
   # =========================================================================
   # Linux x86_64
   # =========================================================================
   build_linux:
-    name: Linux ${{ matrix.label }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: x86_64 (manylinux_2_28)
-            artifact_name: wheels-linux-manylinux_2_28-x86_64
-            manylinux_image: manylinux_2_28
-          - label: x86_64 (manylinux2014)
-            artifact_name: wheels-linux-manylinux2014-x86_64
-            manylinux_image: manylinux2014
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v3.4.1
-        with:
-          output-dir: wheelhouse
-        env:
-          CIBW_BUILD: >-
-            cp39-manylinux_x86_64
-            cp310-manylinux_x86_64
-            cp311-manylinux_x86_64
-            cp312-manylinux_x86_64
-            cp313-manylinux_x86_64
-            cp314-manylinux_x86_64
-          CIBW_SKIP: "*-musllinux* *-win32 *-i686"
-          CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.manylinux_image }}
-          CIBW_BEFORE_BUILD: python -m pip install --upgrade pip setuptools wheel numpy
-          CIBW_ENVIRONMENT_LINUX: PIP_PREFER_BINARY=1
-          CIBW_TEST_COMMAND: python -c "import gaussregular as gr; print(gr.__name__)"
-          CIBW_BUILD_VERBOSITY: 1
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: wheelhouse/*.whl
-
-  # =========================================================================
-  # macOS
-  # =========================================================================
-  build_macos:
-    name: macOS ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: x86_64
-            os: macos-15-intel
-            artifact_name: wheels-macos-x86_64
-            build_selector: >-
-              cp39-macosx_x86_64
-              cp310-macosx_x86_64
-              cp311-macosx_x86_64
-              cp312-macosx_x86_64
-              cp313-macosx_x86_64
-              cp314-macosx_x86_64
-          - label: arm64
-            os: macos-14
-            artifact_name: wheels-macos-arm64
-            build_selector: >-
-              cp39-macosx_arm64
-              cp310-macosx_arm64
-              cp311-macosx_arm64
-              cp312-macosx_arm64
-              cp313-macosx_arm64
-              cp314-macosx_arm64
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v3.4.1
-        with:
-          output-dir: wheelhouse
-        env:
-          CIBW_BUILD: ${{ matrix.build_selector }}
-          CIBW_SKIP: "*-musllinux* *-win32"
-          CIBW_BEFORE_BUILD: python -m pip install --upgrade pip setuptools wheel numpy
-          CIBW_ENVIRONMENT_MACOS: PIP_PREFER_BINARY=1
-          CIBW_TEST_COMMAND: python -c "import gaussregular as gr; print(gr.__name__)"
-          CIBW_BUILD_VERBOSITY: 1
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: wheelhouse/*.whl
-
-  # =========================================================================
-  # Windows x86_64
-  # =========================================================================
-  build_windows:
-    name: Windows x86_64
-    runs-on: windows-2022
-    timeout-minutes: 45
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v3.4.1
-        with:
-          output-dir: wheelhouse
-        env:
-          CIBW_BUILD: >-
-            cp39-win_amd64
-            cp310-win_amd64
-            cp311-win_amd64
-            cp312-win_amd64
-            cp313-win_amd64
-            cp314-win_amd64
-          CIBW_SKIP: "*-musllinux* *-win32"
-          CIBW_BEFORE_BUILD_WINDOWS: python -m pip install --upgrade pip setuptools wheel numpy
-          CIBW_TEST_COMMAND: python -c "import gaussregular as gr; print(gr.__name__)"
-          CIBW_BUILD_VERBOSITY: 1
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheels-windows-x86_64
-          path: wheelhouse/*.whl
-
-  # =========================================================================
-  # Source distribution
-  # =========================================================================
-  build_sdist:
-    name: Source distribution
+    name: Build Linux wheels (manylinux2014 x86_64)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Python interpreters
+        id: py
+        shell: bash
+        run: |
+          if [ "${{ env.FULL_MATRIX }}" = "true" ]; then
+            echo "interps=python3.9 python3.10 python3.11 python3.12 python3.13 python3.14" >> "$GITHUB_OUTPUT"
+          else
+            echo "interps=python3.12" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build wheels with maturin-action
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          manylinux: "2014"
+          cache: kache
+          args: --profile dist --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - name: Build sdist
+      - name: Smoke test Linux wheel
         run: |
+          python -m pip install --upgrade pip numpy pytest
+          WHL=$(find dist -name '*-cp312-*manylinux*.whl' | head -n 1)
+          echo "Testing $WHL"
+          python -m pip install --no-deps "$WHL"
+          python -B -c "import gaussregular as gr, gaussregular._core as core; print(gr.__version__, core.__file__); assert gr.__version__.startswith('0.2.')"
+          python -B -m pytest -o addopts= -p no:cacheprovider -v tests/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-linux
+          path: dist/*.whl
+
+  # =========================================================================
+  # macOS
+  # =========================================================================
+  build_macos:
+    name: Build macOS wheels (${{ matrix.target }})
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Python 3.12 (PR smoke)
+        if: ${{ env.FULL_MATRIX != 'true' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Setup Python 3.9-3.14 (Full matrix)
+        if: ${{ env.FULL_MATRIX == 'true' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
+
+      - name: Resolve Python interpreter paths
+        id: py
+        shell: bash
+        run: |
+          shopt -s nullglob
+          if [ "${{ env.FULL_MATRIX }}" = "true" ]; then
+            VERS="3.9 3.10 3.11 3.12 3.13 3.14"
+          else
+            VERS="3.12"
+          fi
+          interps=""
+          for v in $VERS; do
+            matches=("$RUNNER_TOOL_CACHE"/Python/${v}.*/*/bin/python${v})
+            found=""
+            for p in "${matches[@]}"; do
+              if [ -x "$p" ]; then
+                found="$p"
+              fi
+            done
+            if [ -z "$found" ]; then
+              echo "Missing Python $v under $RUNNER_TOOL_CACHE/Python" >&2
+              ls -la "$RUNNER_TOOL_CACHE/Python" >&2 || true
+              exit 1
+            fi
+            interps="$interps $found"
+          done
+          interps="$(echo "$interps" | xargs)"
+          echo "Resolved interpreters: $interps"
+          echo "interps=$interps" >> "$GITHUB_OUTPUT"
+
+      - name: Build wheels with maturin-action
+        uses: PyO3/maturin-action@v1
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          cache: kache
+          args: --profile dist --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
+
+      - name: Verify macOS wheels
+        shell: bash
+        run: |
+          ls -lh dist/*.whl
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            shopt -s nullglob
+            matches=("$RUNNER_TOOL_CACHE"/Python/3.12.*/*/bin/python3.12)
+            PY312="${matches[${#matches[@]}-1]}"
+            test -x "$PY312"
+            "$PY312" -m pip install --upgrade pip numpy pytest
+            WHL=$(find dist -name '*-cp312-*arm64.whl' | head -n 1)
+            "$PY312" -m pip install --no-deps "$WHL"
+            "$PY312" -B -c "import gaussregular as gr, gaussregular._core as core; print(gr.__version__, core.__file__); assert gr.__version__.startswith('0.2.')"
+            "$PY312" -B -m pytest -o addopts= -p no:cacheprovider -v tests/
+          else
+            WHL=$(find dist -name '*-cp312-*x86_64.whl' | head -n 1)
+            test -f "$WHL"
+            python3 -B -c "
+          import zipfile, glob
+          w = glob.glob('dist/*x86_64.whl')
+          assert w, 'Missing x86_64 wheel'
+          with zipfile.ZipFile(w[0]) as zf:
+              sos = [n for n in zf.namelist() if n.endswith('.so')]
+          assert sos, 'Missing compiled extension'
+          print('Verified cross-compiled x86_64 wheels:', len(w))
+          "
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist/*.whl
+
+  # =========================================================================
+  # Windows x86_64
+  # =========================================================================
+  build_windows:
+    name: Build Windows wheels (win_amd64)
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python 3.12 (PR smoke)
+        if: ${{ env.FULL_MATRIX != 'true' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Setup Python 3.9-3.14 (Full matrix)
+        if: ${{ env.FULL_MATRIX == 'true' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
+
+      - name: Resolve Python interpreter paths
+        id: py
+        shell: pwsh
+        run: |
+          $vers = if ($env:FULL_MATRIX -eq 'true') { @('3.9','3.10','3.11','3.12','3.13','3.14') } else { @('3.12') }
+          $list = @()
+          foreach ($v in $vers) {
+            $p = (Get-ChildItem "$env:RUNNER_TOOL_CACHE\Python\$v.*\x64\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1).FullName
+            if (-not $p) { throw "Missing Python $v under $env:RUNNER_TOOL_CACHE\Python" }
+            $list += $p
+          }
+          $interps = $list -join ' '
+          Write-Host "Resolved interpreters: $interps"
+          "interps=$interps" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build wheels with maturin-action
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: x86_64-pc-windows-msvc
+          cache: kache
+          args: --profile dist --out dist --compatibility pypi -i ${{ steps.py.outputs.interps }}
+
+      - name: Smoke test Windows wheel
+        shell: pwsh
+        run: |
+          $py312 = (Get-ChildItem "$env:RUNNER_TOOL_CACHE\Python\3.12.*\x64\python.exe" | Select-Object -First 1).FullName
+          & $py312 -m pip install --upgrade pip numpy pytest
+          $whl = (Get-ChildItem dist\*-cp312-*win_amd64.whl | Select-Object -First 1).FullName
+          & $py312 -m pip install --no-deps $whl
+          & $py312 -B -c "import gaussregular as gr, gaussregular._core as core; print(gr.__version__, core.__file__); assert gr.__version__.startswith('0.2.')"
+          & $py312 -B -m pytest -o addopts= -p no:cacheprovider -v tests/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows
+          path: dist/*.whl
+
+  # =========================================================================
+  # Source distribution
+  # =========================================================================
+  build_sdist:
+    name: Build source distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
           python -m pip install --upgrade pip build
           python -m build --sdist
-
       - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
-  # =========================================================================
-  # Test installation
-  # =========================================================================
-  test_install:
-    name: Test ${{ matrix.os }}
-    needs:
-      [
-        build_linux,
-        build_macos,
-        build_windows,
-      ]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15-intel, macos-14, windows-latest]
-        python-version: ["3.12"]
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Upgrade pip
-        run: python -m pip install --upgrade pip
-
-      - name: Install wheel
-        run: python -m pip install --find-links dist gaussregular
-
-      - name: Verify installation
-        run: python -c "import gaussregular as gr; print(gr.__version__)"
 
   # =========================================================================
-  # Publish to PyPI (on tag push)
-  # =========================================================================
-  # Two authentication methods available:
-  # 1. API Token (current): Set PYPI_API_TOKEN in GitHub Secrets
-  # 2. Trusted Publisher: Remove password, add "permissions: id-token: write"
+  # Publish to PyPI (on tag push or published release)
   # =========================================================================
   publish:
-    name: Publish to PyPI
-    needs: [test_install, build_sdist]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'release' && github.event.action == 'published')
+    needs: [build_linux, build_macos, build_windows, build_sdist]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: "wheels-*"
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdist
           path: dist
           merge-multiple: true
 
