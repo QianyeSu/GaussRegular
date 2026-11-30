@@ -1,3 +1,4 @@
+from ._core import GaussianRegridder
 from .api import (
     GRID_TYPE_FULL_NAMES,
     GaussRegularizer,
@@ -9,6 +10,7 @@ from .api import (
 __all__ = [
     "GRID_TYPE_FULL_NAMES",
     "GaussRegularizer",
+    "GaussianRegridder",
     "regularize_dataset",
     "regularize_values",
     "regularize_xarray",
