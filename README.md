@@ -22,9 +22,9 @@ Both grid types carry a `pl` array (points per latitude row) and use identical r
 - **Two interpolation modes**: 
   - **Bilinear (default)** — matching CDO `setgridtype,regular`
   - **Nearest-neighbor** — matching CDO `setgridtype,regularnn`
-- **C-accelerated**: Core interpolation in compiled C, ~10-100x faster than pure NumPy
+- **Pure-Rust double-precision core**: Parallelized in Rust with Rayon and IEEE-754 `f64` internal arithmetic, ~10-100x faster than pure NumPy
 - **In-memory processing**: Read GRIB2 data → convert → analyze → output, no intermediate files
-- **Configurable precision**: `precision="auto"` preserves float32/float64 input precision; `single` and `double` force the output precision
+- **Configurable precision**: `precision="auto"` preserves float32/float64 output dtype while always evaluating weights and blends in `f64`; `single` and `double` force the output dtype
 - **xarray/cfgrib integration**: Direct support for GRIB2 data
 - **Batch processing**: Efficient multi-dimensional array handling (time, level, etc.)
 
@@ -185,7 +185,7 @@ regular_ds_safe = engine.regularize_dataset(ds, fast=False)
 
 ### Advanced: Precision
 
-By default `precision="auto"` is used. Float32 inputs use the single-precision C path and return float32 outputs; float64 inputs use the double-precision C path and return float64 outputs. Use `precision="single"` or `precision="double"` to force a specific output precision:
+By default `precision="auto"` is used. All interpolation weights, coordinate scaling, and linear blends are evaluated strictly in `f64` inside the Pure-Rust core; float32 inputs cast back to float32 only on write, and float64 inputs return float64 outputs. Use `precision="single"` or `precision="double"` to force a specific output precision without extra input copies:
 
 ```python
 import gaussregular as gr

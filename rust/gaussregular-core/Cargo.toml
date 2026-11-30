@@ -1,0 +1,9 @@
+[package]
+name = "gaussregular-core"
+version = "0.2.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Pure-Rust double-precision core for ECMWF reduced Gaussian grid regularization"
+
+[dependencies]
+rayon = "1.12"
