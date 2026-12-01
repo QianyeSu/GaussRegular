@@ -50,7 +50,15 @@ def _supported_grid_types_message() -> str:
 
 
 def _to_int32_pl(pl: Iterable[int]) -> np.ndarray:
-    arr = np.asarray(pl, dtype=np.int32)
+    if (
+        isinstance(pl, np.ndarray)
+        and pl.dtype == np.int32
+        and pl.ndim == 1
+        and pl.flags.c_contiguous
+    ):
+        arr = pl
+    else:
+        arr = np.asarray(pl, dtype=np.int32)
     if arr.ndim != 1 or arr.size == 0:
         raise ValueError("pl must be a 1D non-empty array")
     if np.any(arr <= 0):
@@ -365,7 +373,7 @@ class GaussRegularizer:
             the requested output precision, while other numeric dtypes are
             converted through float64 and cast back to the input dtype.
         pl:
-            **Points per latitude row** — the ``GRIB_pl`` attribute.  1-D
+            **Points per latitude row** (the ``GRIB_pl`` attribute).  1-D
             integer array with one entry per latitude circle (north → south).
 
             * **N320 (classical):** 640 rows; values range from ~18 near the
@@ -449,12 +457,8 @@ class GaussRegularizer:
             raise ValueError(
                 f"values length {vals.size} does not match sum(pl) {expected}")
 
-        if output_double is None:
-            out = _core.regularize_values(
-                vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast))
-        else:
-            out = _core.regularize_values(
-                vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast), output_double)
+        out = _core.regularize_values(
+            vals, pl_arr, float(missval), nearest_flag, int(nlon), bool(fast), output_double)
         if out.dtype != public_dtype:
             out = out.astype(public_dtype, copy=False)
 
@@ -588,27 +592,17 @@ class GaussRegularizer:
 
         try:
             # Prefer batched Pure-Rust double-precision path to reduce Python overhead.
-            if output_double is None:
-                out = _core.regularize_values_batch(
-                    flat, pl, missval, nearest_flag, nlon_val, bool(fast)
-                )
-            else:
-                out = _core.regularize_values_batch(
-                    flat, pl, missval, nearest_flag, nlon_val, bool(fast), output_double
-                )
+            out = _core.regularize_values_batch(
+                flat, pl, missval, nearest_flag, nlon_val, bool(fast), output_double
+            )
         except AttributeError:
             # Fallback for older cores: loop in Python.
             out = np.empty((batch, int(pl.size), nlon_val),
                            dtype=public_dtype)
             for i in range(batch):
-                if output_double is None:
-                    out[i] = _core.regularize_values(
-                        flat[i], pl, missval, nearest_flag, nlon_val, bool(fast)
-                    )
-                else:
-                    out[i] = _core.regularize_values(
-                        flat[i], pl, missval, nearest_flag, nlon_val, bool(fast), output_double
-                    )
+                out[i] = _core.regularize_values(
+                    flat[i], pl, missval, nearest_flag, nlon_val, bool(fast), output_double
+                )
 
         out = out.reshape(*lead_shape, int(pl.size), nlon_val)
 
@@ -751,7 +745,7 @@ def regularize_values(
     xlast: float = 359.9999,
     fast: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Module-level shortcut — see :meth:`GaussRegularizer.regularize_values`.
+    """Module-level shortcut: see :meth:`GaussRegularizer.regularize_values`.
 
     Parameters
     ----------
@@ -807,7 +801,7 @@ def regularize_xarray(
     grid_type_hint: Optional[str] = None,
     fast: bool = True,
 ) -> "xr.DataArray":
-    """Module-level shortcut — see :meth:`GaussRegularizer.regularize_xarray`.
+    """Module-level shortcut: see :meth:`GaussRegularizer.regularize_xarray`.
 
     Parameters
     ----------
@@ -849,7 +843,7 @@ def regularize_dataset(
     grid_type_hint: Optional[str] = None,
     fast: bool = True,
 ) -> "xr.Dataset":
-    """Module-level shortcut — see :meth:`GaussRegularizer.regularize_dataset`."""
+    """Module-level shortcut: see :meth:`GaussRegularizer.regularize_dataset`."""
     return _DEFAULT.regularize_dataset(
         dataset,
         method=method,

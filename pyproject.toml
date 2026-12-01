@@ -20,4 +20,4 @@ module-name = "gaussregular._core"
 bindings = "pyo3"
 manifest-path = "rust/gaussregular-py/Cargo.toml"
 python-source = "src"
-exclude = ["c_fortran_ref/**", "tools/**", "rust/target/**", "target/**", "assets/**"]
+exclude = ["legacy/**", "tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]

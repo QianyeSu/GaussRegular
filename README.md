@@ -20,8 +20,8 @@ Both grid types carry a `pl` array (points per latitude row) and use identical r
 
 - **Dual grid support**: Handles both classical N-grids (e.g., N320, N640) and octahedral O-grids (e.g., O320, O640, O1280)
 - **Two interpolation modes**: 
-  - **Bilinear (default)** — matching CDO `setgridtype,regular`
-  - **Nearest-neighbor** — matching CDO `setgridtype,regularnn`
+  - **Bilinear (default)**: matching CDO `setgridtype,regular`
+  - **Nearest-neighbor**: matching CDO `setgridtype,regularnn`
 - **Pure-Rust double-precision core**: Parallelized in Rust with Rayon and IEEE-754 `f64` internal arithmetic, ~10-100x faster than pure NumPy
 - **In-memory processing**: Read GRIB2 data → convert → analyze → output, no intermediate files
 - **Configurable precision**: `precision="auto"` preserves float32/float64 output dtype while always evaluating weights and blends in `f64`; `single` and `double` force the output dtype
@@ -169,14 +169,14 @@ The library automatically infers the output longitude count based on the regiona
 
 ### Advanced: Fast Mode (Default)
 
-By default `fast=True` is used for best performance. The linear interpolation kernel handles missing values (NaN / sentinel) correctly even in fast mode — if both interpolation neighbors are missing the output is missing, otherwise the valid neighbor is used. Set `fast=False` only if you need per-row missing-value scanning for strict correctness on exotic sentinel values:
+By default `fast=True` is used for best performance. The linear interpolation kernel handles missing values (NaN / sentinel) correctly even in fast mode: if both interpolation neighbors are missing the output is missing, otherwise the valid neighbor is used. Set `fast=False` only if you need per-row missing-value scanning for strict correctness on exotic sentinel values:
 
 ```python
 import gaussregular as gr
 
 engine = gr.GaussRegularizer(method="linear", cache=True)
 
-# Default: fast=True — recommended for all ERA5/GRIB data
+# Default: fast=True, recommended for all ERA5/GRIB data
 regular_ds = engine.regularize_dataset(ds)
 
 # Safe mode: per-row missing-value scan (slower, ~1.8x)
@@ -297,11 +297,11 @@ Typical throughput:
 
 ## Limitations
 
-1. **Missing values are propagated by the interpolation kernel** — NaN/sentinel inputs produce NaN outputs at affected grid points by default (`fast=True`). For strict per-row scanning use `fast=False`
-2. **Requires GRIB metadata** — `pl` array must be provided or in DataArray attrs
-3. **Supports only Gaussian grids** — other map projections not supported
+1. **Missing values are propagated by the interpolation kernel**: NaN/sentinel inputs produce NaN outputs at affected grid points by default (`fast=True`). For strict per-row scanning use `fast=False`
+2. **Requires GRIB metadata**: `pl` array must be provided or in DataArray attrs
+3. **Supports only Gaussian grids**: other map projections not supported
 4. **Precision**: Outputs double-precision computation; results cast back to input dtype
-5. **No projection support** — only Gaussian grid conversions
+5. **No projection support**: only Gaussian grid conversions
 
 
 ## Testing & Validation

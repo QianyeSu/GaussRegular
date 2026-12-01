@@ -300,3 +300,151 @@ def test_c_oracle_parity():
         rs_b = _core.regularize_values_batch(vals_batch, pl_o320, np.nan, nearest, nlon_o320, True)
         c_b = oracle.regularize_values_batch(vals_batch, pl_o320, np.nan, nearest, nlon_o320, True)
         np.testing.assert_allclose(rs_b, c_b, rtol=1e-14, atol=1e-14)
+
+
+def test_gaussian_regridder_properties_and_1d_3d_precisions():
+    pl = _make_o_grid_pl(32)
+    nlat = len(pl)
+    nlon = int(pl[nlat // 2])
+    total_pts = int(pl.sum())
+
+    reg = gr.GaussianRegridder(pl, np=32)
+    assert reg.nlat == nlat
+    assert reg.nlon == nlon
+    assert reg.total_points == total_pts
+    assert reg.method == "linear"
+    assert np.isnan(reg.missval)
+    assert reg.is_global is True
+    assert "GaussianRegridder(" in repr(reg)
+
+    # Read-only properties cannot be mutated
+    with pytest.raises(AttributeError):
+        reg.nlon = 10  # type: ignore[misc]
+
+    rng = np.random.default_rng(101)
+    vals64 = rng.standard_normal(total_pts)
+    vals32 = vals64.astype(np.float32)
+
+    # 1D exact 0.0 match with GaussRegularizer.regularize_values across methods and precisions
+    for method in ("linear", "nearest"):
+        r_method = gr.GaussianRegridder(pl, method=method)
+        assert r_method.method == method
+        for arr_in, prec, expected_dtype in [
+            (vals64, "auto", np.float64),
+            (vals32, "auto", np.float32),
+            (vals64, "single", np.float32),
+            (vals32, "double", np.float64),
+        ]:
+            out = r_method.convert(arr_in, precision=prec)
+            ref, _ = gr.regularize_values(
+                arr_in, pl=pl, missval=np.nan, method=method, precision=prec, fast=False
+            )
+            assert out.shape == (nlat, nlon)
+            assert out.dtype == expected_dtype
+            np.testing.assert_array_equal(out, ref)
+            assert np.max(np.abs(out.astype(np.float64) - ref.astype(np.float64))) == 0.0
+
+    # __call__ alias and per-call method override
+    out_call = reg(vals64, method="nearest")
+    ref_nn, _ = gr.regularize_values(vals64, pl=pl, missval=np.nan, method="nearest", fast=False)
+    np.testing.assert_array_equal(out_call, ref_nn)
+
+    # 3D batch (2, 3, total_points) and non-contiguous input
+    batch3d = rng.standard_normal((2, 3, total_pts)).astype(np.float32)
+    out3d_auto = reg.convert(batch3d)
+    assert out3d_auto.shape == (2, 3, nlat, nlon)
+    assert out3d_auto.dtype == np.float32
+
+    out3d_double = reg.convert(batch3d, precision="double")
+    assert out3d_double.shape == (2, 3, nlat, nlon)
+    assert out3d_double.dtype == np.float64
+    for i in range(2):
+        for j in range(3):
+            ref_slice, _ = gr.regularize_values(
+                batch3d[i, j], pl=pl, missval=np.nan, method="linear", precision="double", fast=False
+            )
+            np.testing.assert_array_equal(out3d_double[i, j], ref_slice)
+            np.testing.assert_array_equal(out3d_auto[i, j], ref_slice.astype(np.float32))
+
+    # Non-contiguous 3D slice
+    nc_wide = rng.standard_normal((2, 3, total_pts * 2))
+    nc_view = nc_wide[:, :, ::2]
+    assert not nc_view.flags["C_CONTIGUOUS"]
+    out_nc = reg.convert(nc_view)
+    out_c = reg.convert(np.ascontiguousarray(nc_view))
+    np.testing.assert_array_equal(out_nc, out_c)
+
+    # Zero-size leading dimension
+    empty_batch = np.empty((0, total_pts), dtype=np.float64)
+    out_empty = reg.convert(empty_batch)
+    assert out_empty.shape == (0, nlat, nlon)
+    assert out_empty.dtype == np.float64
+
+
+@pytest.mark.parametrize("missval", [np.nan, 9.999e20])
+def test_gaussian_regridder_missing_values_and_regional(missval):
+    pl = np.array([4, 8, 4], dtype=np.int32)
+    vals = np.array(
+        [
+            1.0, missval, 3.0, 4.0,
+            missval, missval, missval, missval,
+            missval, missval, missval, missval,
+            missval, missval, missval, missval,
+        ],
+        dtype=np.float64,
+    )
+    reg = gr.GaussianRegridder(pl, nlon=8, missval=missval)
+    out_lin = reg.convert(vals)
+    ref_lin, _ = gr.regularize_values(vals, pl=pl, missval=missval, nlon=8, method="linear", fast=False)
+    if np.isnan(missval):
+        np.testing.assert_array_equal(np.isnan(out_lin), np.isnan(ref_lin))
+        valid = ~np.isnan(ref_lin)
+        np.testing.assert_array_equal(out_lin[valid], ref_lin[valid])
+    else:
+        np.testing.assert_array_equal(out_lin, ref_lin)
+
+    # Per-call missval + method override
+    out_nn = reg.convert(vals, missval=missval, method="nearest")
+    ref_nn, _ = gr.regularize_values(vals, pl=pl, missval=missval, nlon=8, method="nearest", fast=False)
+    if np.isnan(missval):
+        np.testing.assert_array_equal(np.isnan(out_nn), np.isnan(ref_nn))
+        valid = ~np.isnan(ref_nn)
+        np.testing.assert_array_equal(out_nn[valid], ref_nn[valid])
+    else:
+        np.testing.assert_array_equal(out_nn, ref_nn)
+
+    # Regional grid metadata
+    pl_full = _make_n_grid_pl(32)
+    pl_reg = np.array([_core.reduced_row(int(p), -10.0, 40.0)[0] for p in pl_full], dtype=np.int32)
+    reg_sub = gr.GaussianRegridder(pl_reg, np=32, xfirst=-10.0, xlast=40.0)
+    assert reg_sub.is_global is False
+    assert reg_sub.nlon == _core.reduced_row(128, -10.0, 40.0)[0]
+
+
+def test_gaussian_regridder_errors():
+    pl = _make_o_grid_pl(16)
+    reg = gr.GaussianRegridder(pl)
+
+    # Constructor validation errors
+    with pytest.raises(ValueError):
+        gr.GaussianRegridder([])
+    with pytest.raises(ValueError):
+        gr.GaussianRegridder([4, 0, 4])
+    with pytest.raises(ValueError):
+        gr.GaussianRegridder([[4, 4]])
+    with pytest.raises(ValueError):
+        gr.GaussianRegridder(pl, nlon=0)
+    with pytest.raises(ValueError):
+        gr.GaussianRegridder(pl, method="cubic")
+
+    # Convert validation errors
+    with pytest.raises(ValueError):
+        reg.convert(np.array(1.0))  # 0D
+    with pytest.raises(ValueError):
+        reg.convert(np.zeros(reg.total_points - 1))  # wrong last dim
+    with pytest.raises(ValueError):
+        reg.convert(np.zeros((2, reg.total_points + 1)))  # wrong last dim in batch
+    with pytest.raises(ValueError):
+        reg.convert(np.zeros(reg.total_points), precision="half")
+    with pytest.raises(ValueError):
+        reg.convert(np.zeros(reg.total_points), method="cubic")
