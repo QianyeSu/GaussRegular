@@ -131,12 +131,7 @@ pub fn reduced_row(pl: i64, xfirst: f64, xlast: f64) -> Result<(i64, i64, i64), 
 
 #[inline]
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-pub(crate) fn reduced_grid_is_global_raw(
-    np: i32,
-    nxmax: i32,
-    xfirst: f64,
-    xlast: f64,
-) -> bool {
+pub(crate) fn reduced_grid_is_global_raw(np: i32, nxmax: i32, xfirst: f64, xlast: f64) -> bool {
     let dx_global = if np > 0 { 90.0 / (np as f64) } else { 999.0 };
     let mut dx_data = 360.0 - (xlast - xfirst);
     if (dx_data > dx_global) && (dx_data * (nxmax as f64) > 360.0) {

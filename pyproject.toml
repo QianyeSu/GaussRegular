@@ -4,11 +4,11 @@ build-backend = "maturin"
 
 [project]
 name = "gaussregular"
-version = "0.2.0.dev0"
+dynamic = ["version"]
 description = "ECMWF reduced Gaussian (N/O) to regular Gaussian in-memory converter"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Qianye Su", email = "suqianye2000@gmail.com" }]
 dependencies = ["numpy>=1.23"]
 
@@ -20,4 +20,38 @@ module-name = "gaussregular._core"
 bindings = "pyo3"
 manifest-path = "rust/gaussregular-py/Cargo.toml"
 python-source = "src"
-exclude = ["legacy/**", "tools/**", "benchmarks/**", "rust/target/**", "target/**", "assets/**"]
+strip = true
+exclude = [
+    "legacy/**",
+    "tools/**",
+    "benchmarks/**",
+    "tests/**",
+    "rust/target/**",
+    "target/**",
+    "assets/**",
+    ".github/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src/gaussregular", "tools"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+show_error_codes = true
+check_untyped_defs = true

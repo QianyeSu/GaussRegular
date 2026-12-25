@@ -2,11 +2,11 @@
 
 use gaussregular_core::{
     infer_nlon as rs_infer_nlon, is_global as rs_is_global, reduced_row as rs_reduced_row,
-    regularize_batch_into, regularize_batch_with_offsets_into, regularize_values_into,
-    GridOffsets, Scalar, PAR_WORK_THRESHOLD,
+    regularize_batch_into, regularize_batch_with_offsets_into, regularize_values_into, GridOffsets,
+    Scalar, PAR_WORK_THRESHOLD,
 };
 use numpy::{
-    Element, IxDyn, PyArray, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArrayDyn,
+    ndarray::Dimension, Element, Ix2, Ix3, IxDyn, PyArray, PyArrayMethods, PyReadonlyArrayDyn,
     PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -32,10 +32,12 @@ enum ContigSeq<'py, T: Element> {
 
 impl<'py, T: Element + Copy> ContigSeq<'py, T> {
     #[inline]
-    fn as_slice(&self) -> &[T] {
+    fn as_slice(&self) -> PyResult<&[T]> {
         match self {
-            Self::Borrowed(arr) => arr.as_slice().expect("validated contiguous array"),
-            Self::Owned(vec) => vec.as_slice(),
+            Self::Borrowed(arr) => arr
+                .as_slice()
+                .map_err(|e| PyRuntimeError::new_err(e.to_string())),
+            Self::Owned(vec) => Ok(vec.as_slice()),
         }
     }
 }
@@ -56,7 +58,9 @@ fn parse_method(method: &str) -> PyResult<bool> {
     match method.trim().to_ascii_lowercase().as_str() {
         "linear" => Ok(true),
         "nearest" => Ok(false),
-        _ => Err(PyValueError::new_err("method must be one of: linear, nearest")),
+        _ => Err(PyValueError::new_err(
+            "method must be one of: linear, nearest",
+        )),
     }
 }
 
@@ -116,16 +120,25 @@ fn extract_pl<'py>(
     Ok(ContigSeq::Owned(arr.as_array().iter().copied().collect()))
 }
 
-fn extract_values<'py>(
+fn extract_values_with_ndim<'py>(
     py: Python<'py>,
     values_obj: &Bound<'py, PyAny>,
-    expected_ndim: usize,
+    expected_ndim: Option<usize>,
     ndim_err: &str,
 ) -> PyResult<(NumericInput<'py>, Vec<usize>, bool)> {
-    if let Ok(arr32) = values_obj.extract::<PyReadonlyArrayDyn<'py, f32>>() {
-        if arr32.ndim() != expected_ndim {
+    let check_ndim = |ndim: usize| -> PyResult<()> {
+        let valid = match expected_ndim {
+            Some(exp) => ndim == exp,
+            None => ndim > 0,
+        };
+        if !valid {
             return Err(PyValueError::new_err(ndim_err.to_string()));
         }
+        Ok(())
+    };
+
+    if let Ok(arr32) = values_obj.extract::<PyReadonlyArrayDyn<'py, f32>>() {
+        check_ndim(arr32.ndim())?;
         let shape = arr32.shape().to_vec();
         let seq = if arr32.as_slice().is_ok() {
             ContigSeq::Borrowed(arr32)
@@ -136,9 +149,7 @@ fn extract_values<'py>(
     }
 
     if let Ok(arr64) = values_obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
-        if arr64.ndim() != expected_ndim {
-            return Err(PyValueError::new_err(ndim_err.to_string()));
-        }
+        check_ndim(arr64.ndim())?;
         let shape = arr64.shape().to_vec();
         let seq = if arr64.as_slice().is_ok() {
             ContigSeq::Borrowed(arr64)
@@ -149,18 +160,14 @@ fn extract_values<'py>(
     }
 
     if let Ok(untyped) = values_obj.cast::<PyUntypedArray>() {
-        if untyped.ndim() != expected_ndim {
-            return Err(PyValueError::new_err(ndim_err.to_string()));
-        }
+        check_ndim(untyped.ndim())?;
     }
 
     let np = py.import("numpy")?;
     let float64_dtype = np.getattr("float64")?;
     let arr_obj = np.call_method1("ascontiguousarray", (values_obj, float64_dtype))?;
     let arr64: PyReadonlyArrayDyn<'py, f64> = arr_obj.extract()?;
-    if arr64.ndim() != expected_ndim {
-        return Err(PyValueError::new_err(ndim_err.to_string()));
-    }
+    check_ndim(arr64.ndim())?;
     let shape = arr64.shape().to_vec();
     let owned = if let Ok(s) = arr64.as_slice() {
         s.to_vec()
@@ -170,56 +177,35 @@ fn extract_values<'py>(
     Ok((NumericInput::F64(ContigSeq::Owned(owned)), shape, false))
 }
 
-fn extract_nd_values<'py>(
+/// Allocate a C-contiguous NumPy array of `dims`, populate its buffer via
+/// `fill` (detaching the GIL above `PAR_WORK_THRESHOLD`), and return it.
+///
+/// # Safety
+/// Every element of the newly allocated buffer must be initialized by `fill`
+/// whenever `fill` returns `Ok(())`.
+unsafe fn alloc_and_fill_array<'py, D, Out, F>(
     py: Python<'py>,
-    values_obj: &Bound<'py, PyAny>,
-) -> PyResult<(NumericInput<'py>, Vec<usize>, bool)> {
-    if let Ok(arr32) = values_obj.extract::<PyReadonlyArrayDyn<'py, f32>>() {
-        if arr32.ndim() == 0 {
-            return Err(PyValueError::new_err("values must be at least 1D"));
-        }
-        let shape = arr32.shape().to_vec();
-        let seq = if arr32.as_slice().is_ok() {
-            ContigSeq::Borrowed(arr32)
-        } else {
-            ContigSeq::Owned(arr32.as_array().iter().copied().collect())
-        };
-        return Ok((NumericInput::F32(seq), shape, true));
-    }
-
-    if let Ok(arr64) = values_obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
-        if arr64.ndim() == 0 {
-            return Err(PyValueError::new_err("values must be at least 1D"));
-        }
-        let shape = arr64.shape().to_vec();
-        let seq = if arr64.as_slice().is_ok() {
-            ContigSeq::Borrowed(arr64)
-        } else {
-            ContigSeq::Owned(arr64.as_array().iter().copied().collect())
-        };
-        return Ok((NumericInput::F64(seq), shape, false));
-    }
-
-    if let Ok(untyped) = values_obj.cast::<PyUntypedArray>() {
-        if untyped.ndim() == 0 {
-            return Err(PyValueError::new_err("values must be at least 1D"));
-        }
-    }
-
-    let np = py.import("numpy")?;
-    let float64_dtype = np.getattr("float64")?;
-    let arr_obj = np.call_method1("ascontiguousarray", (values_obj, float64_dtype))?;
-    let arr64: PyReadonlyArrayDyn<'py, f64> = arr_obj.extract()?;
-    if arr64.ndim() == 0 {
-        return Err(PyValueError::new_err("values must be at least 1D"));
-    }
-    let shape = arr64.shape().to_vec();
-    let owned = if let Ok(s) = arr64.as_slice() {
-        s.to_vec()
-    } else {
-        arr64.as_array().iter().copied().collect()
+    dims: D,
+    total_out: usize,
+    fill: F,
+) -> PyResult<Py<PyAny>>
+where
+    D: Dimension,
+    Out: Scalar + Element,
+    F: FnOnce(&mut [Out]) -> Result<(), String> + Send,
+{
+    // SAFETY: Caller guarantees `fill` initializes all `total_out` elements on `Ok(())`;
+    // on `Err(_)`, `out_arr` is dropped without being exposed to Python.
+    let out_arr = unsafe { PyArray::<Out, D>::new(py, dims, false) };
+    // SAFETY: `out_arr` is uniquely owned in this scope, C-contiguous, and no Python or Rust
+    // alias exists while `out_slice` is borrowed during `fill`.
+    let out_slice = unsafe {
+        out_arr
+            .as_slice_mut()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
     };
-    Ok((NumericInput::F64(ContigSeq::Owned(owned)), shape, false))
+    maybe_detach(py, total_out, || fill(out_slice)).map_err(PyValueError::new_err)?;
+    Ok(out_arr.into_any().unbind())
 }
 
 fn dispatch_single<'py, In: Scalar, Out: Scalar + Element>(
@@ -235,17 +221,12 @@ fn dispatch_single<'py, In: Scalar, Out: Scalar + Element>(
     let total_out = nlat
         .checked_mul(nlon)
         .ok_or_else(|| PyValueError::new_err("output shape overflows"))?;
-    let out_arr = unsafe { PyArray2::<Out>::new(py, [nlat, nlon], false) };
-    let out_slice = unsafe {
-        out_arr
-            .as_slice_mut()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-    };
-    maybe_detach(py, total_out, || {
-        regularize_values_into(values, pl, missval, nearest, nlon, fast, out_slice)
-    })
-    .map_err(PyValueError::new_err)?;
-    Ok(out_arr.into_any().unbind())
+    // SAFETY: `regularize_values_into` writes every element of `[nlat, nlon]` on `Ok(())`.
+    unsafe {
+        alloc_and_fill_array::<Ix2, Out, _>(py, Ix2(nlat, nlon), total_out, |out_slice| {
+            regularize_values_into(values, pl, missval, nearest, nlon, fast, out_slice)
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -264,17 +245,12 @@ fn dispatch_batch<'py, In: Scalar, Out: Scalar + Element>(
         .checked_mul(nlat)
         .and_then(|v| v.checked_mul(nlon))
         .ok_or_else(|| PyValueError::new_err("output shape overflows"))?;
-    let out_arr = unsafe { PyArray3::<Out>::new(py, [batch, nlat, nlon], false) };
-    let out_slice = unsafe {
-        out_arr
-            .as_slice_mut()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-    };
-    maybe_detach(py, total_out, || {
-        regularize_batch_into(values, batch, pl, missval, nearest, nlon, fast, out_slice)
-    })
-    .map_err(PyValueError::new_err)?;
-    Ok(out_arr.into_any().unbind())
+    // SAFETY: `regularize_batch_into` writes every element of `[batch, nlat, nlon]` on `Ok(())`.
+    unsafe {
+        alloc_and_fill_array::<Ix3, Out, _>(py, Ix3(batch, nlat, nlon), total_out, |out_slice| {
+            regularize_batch_into(values, batch, pl, missval, nearest, nlon, fast, out_slice)
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,19 +265,14 @@ fn dispatch_regridder<'py, In: Scalar, Out: Scalar + Element>(
     nearest: bool,
     nlon: usize,
 ) -> PyResult<Py<PyAny>> {
-    let out_arr = unsafe { PyArray::<Out, IxDyn>::new(py, IxDyn(out_shape), false) };
-    let out_slice = unsafe {
-        out_arr
-            .as_slice_mut()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-    };
-    maybe_detach(py, total_out, || {
-        regularize_batch_with_offsets_into(
-            grid, values, batch, missval, nearest, nlon, false, out_slice,
-        )
-    })
-    .map_err(PyValueError::new_err)?;
-    Ok(out_arr.into_any().unbind())
+    // SAFETY: `regularize_batch_with_offsets_into` writes every element of `out_shape` on `Ok(())`.
+    unsafe {
+        alloc_and_fill_array::<IxDyn, Out, _>(py, IxDyn(out_shape), total_out, |out_slice| {
+            regularize_batch_with_offsets_into(
+                grid, values, batch, missval, nearest, nlon, false, out_slice,
+            )
+        })
+    }
 }
 
 /// Zero-overhead precomputed regridder for repeated reduced-to-regular Gaussian
@@ -341,7 +312,7 @@ impl GaussianRegridder {
         xlast: f64,
     ) -> PyResult<Self> {
         let pl_seq = extract_pl(py, pl, Some("pl must be a 1D non-empty int32 array"))?;
-        let pl_vec = pl_seq.as_slice().to_vec();
+        let pl_vec = pl_seq.as_slice()?.to_vec();
         let offsets = GridOffsets::from_pl(&pl_vec).map_err(PyValueError::new_err)?;
         let is_linear = parse_method(method)?;
         let np_val = np.unwrap_or(0);
@@ -358,8 +329,8 @@ impl GaussianRegridder {
                 n as usize
             }
             None => {
-                let inferred = rs_infer_nlon(&pl_vec, np_val, xfirst, xlast)
-                    .map_err(PyValueError::new_err)?;
+                let inferred =
+                    rs_infer_nlon(&pl_vec, np_val, xfirst, xlast).map_err(PyValueError::new_err)?;
                 if inferred <= 0 {
                     return Err(PyValueError::new_err("nlon must be positive"));
                 }
@@ -431,7 +402,8 @@ impl GaussianRegridder {
         };
         let eff_missval = missval.unwrap_or(self.missval);
 
-        let (vals, shape, is_f32_input) = extract_nd_values(py, values)?;
+        let (vals, shape, is_f32_input) =
+            extract_values_with_ndim(py, values, None, "values must be at least 1D")?;
         let ndim = shape.len();
         let last_dim = shape[ndim - 1];
         let sum_pl = self.offsets.sum_pl();
@@ -471,7 +443,7 @@ impl GaussianRegridder {
             (NumericInput::F32(seq), false) => dispatch_regridder::<f32, f32>(
                 py,
                 &self.offsets,
-                seq.as_slice(),
+                seq.as_slice()?,
                 batch,
                 &out_shape,
                 total_out,
@@ -482,7 +454,7 @@ impl GaussianRegridder {
             (NumericInput::F32(seq), true) => dispatch_regridder::<f32, f64>(
                 py,
                 &self.offsets,
-                seq.as_slice(),
+                seq.as_slice()?,
                 batch,
                 &out_shape,
                 total_out,
@@ -493,7 +465,7 @@ impl GaussianRegridder {
             (NumericInput::F64(seq), false) => dispatch_regridder::<f64, f32>(
                 py,
                 &self.offsets,
-                seq.as_slice(),
+                seq.as_slice()?,
                 batch,
                 &out_shape,
                 total_out,
@@ -504,7 +476,7 @@ impl GaussianRegridder {
             (NumericInput::F64(seq), true) => dispatch_regridder::<f64, f64>(
                 py,
                 &self.offsets,
-                seq.as_slice(),
+                seq.as_slice()?,
                 batch,
                 &out_shape,
                 total_out,
@@ -555,7 +527,7 @@ fn is_global<'py>(
     xlast: f64,
 ) -> PyResult<bool> {
     let pl_seq = extract_pl(py, pl, Some("pl must be a 1D non-empty int32 array"))?;
-    rs_is_global(np, pl_seq.as_slice(), xfirst, xlast).map_err(PyValueError::new_err)
+    rs_is_global(np, pl_seq.as_slice()?, xfirst, xlast).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -568,7 +540,7 @@ fn infer_nlon<'py>(
     xlast: f64,
 ) -> PyResult<i32> {
     let pl_seq = extract_pl(py, pl, Some("pl must be a 1D non-empty int32 array"))?;
-    rs_infer_nlon(pl_seq.as_slice(), np, xfirst, xlast).map_err(PyValueError::new_err)
+    rs_infer_nlon(pl_seq.as_slice()?, np, xfirst, xlast).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -591,8 +563,9 @@ fn regularize_values<'py>(
     };
 
     let (vals, _shape, is_f32_input) =
-        extract_values(py, values, 1, "values must be 1D numeric array")?;
+        extract_values_with_ndim(py, values, Some(1), "values must be 1D numeric array")?;
     let pl_seq = extract_pl(py, pl, None)?;
+    let pl_slice = pl_seq.as_slice()?;
     if nlon <= 0 {
         return Err(PyValueError::new_err("nlon must be positive"));
     }
@@ -602,8 +575,8 @@ fn regularize_values<'py>(
     match (&vals, out_f64) {
         (NumericInput::F32(seq), false) => dispatch_single::<f32, f32>(
             py,
-            seq.as_slice(),
-            pl_seq.as_slice(),
+            seq.as_slice()?,
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -611,8 +584,8 @@ fn regularize_values<'py>(
         ),
         (NumericInput::F32(seq), true) => dispatch_single::<f32, f64>(
             py,
-            seq.as_slice(),
-            pl_seq.as_slice(),
+            seq.as_slice()?,
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -620,8 +593,8 @@ fn regularize_values<'py>(
         ),
         (NumericInput::F64(seq), false) => dispatch_single::<f64, f32>(
             py,
-            seq.as_slice(),
-            pl_seq.as_slice(),
+            seq.as_slice()?,
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -629,8 +602,8 @@ fn regularize_values<'py>(
         ),
         (NumericInput::F64(seq), true) => dispatch_single::<f64, f64>(
             py,
-            seq.as_slice(),
-            pl_seq.as_slice(),
+            seq.as_slice()?,
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -659,8 +632,9 @@ fn regularize_values_batch<'py>(
     };
 
     let (vals, shape, is_f32_input) =
-        extract_values(py, values, 2, "values must be 2D numeric array")?;
+        extract_values_with_ndim(py, values, Some(2), "values must be 2D numeric array")?;
     let pl_seq = extract_pl(py, pl, None)?;
+    let pl_slice = pl_seq.as_slice()?;
     if nlon <= 0 {
         return Err(PyValueError::new_err("nlon must be positive"));
     }
@@ -671,9 +645,9 @@ fn regularize_values_batch<'py>(
     match (&vals, out_f64) {
         (NumericInput::F32(seq), false) => dispatch_batch::<f32, f32>(
             py,
-            seq.as_slice(),
+            seq.as_slice()?,
             batch,
-            pl_seq.as_slice(),
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -681,9 +655,9 @@ fn regularize_values_batch<'py>(
         ),
         (NumericInput::F32(seq), true) => dispatch_batch::<f32, f64>(
             py,
-            seq.as_slice(),
+            seq.as_slice()?,
             batch,
-            pl_seq.as_slice(),
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -691,9 +665,9 @@ fn regularize_values_batch<'py>(
         ),
         (NumericInput::F64(seq), false) => dispatch_batch::<f64, f32>(
             py,
-            seq.as_slice(),
+            seq.as_slice()?,
             batch,
-            pl_seq.as_slice(),
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,
@@ -701,9 +675,9 @@ fn regularize_values_batch<'py>(
         ),
         (NumericInput::F64(seq), true) => dispatch_batch::<f64, f64>(
             py,
-            seq.as_slice(),
+            seq.as_slice()?,
             batch,
-            pl_seq.as_slice(),
+            pl_slice,
             missval,
             nearest_flag,
             nlon_usize,

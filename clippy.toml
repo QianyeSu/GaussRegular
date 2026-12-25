@@ -1,0 +1,7 @@
+disallowed-methods = [
+    { path = "std::fs::remove_dir_all", reason = "Recursive deletion is never needed; remove explicit files and empty directories instead." },
+    { path = "std::process::exit", reason = "Return an error or Result instead of abruptly terminating the host process." },
+    { path = "std::str::from_utf8_unchecked", reason = "Untrusted input bytes must be validated: use std::str::from_utf8." },
+    { path = "std::mem::transmute", reason = "Use explicit safe conversions or typed trait dispatch instead of transmute." },
+    { path = "std::env::set_var", reason = "Mutating the process environment is unsound in multi-threaded code; pass options explicitly." },
+]

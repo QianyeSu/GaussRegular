@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Literal, Mapping, Optional, Tuple, TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from . import _core
@@ -66,7 +67,7 @@ def _to_int32_pl(pl: Iterable[int]) -> np.ndarray:
     return arr
 
 
-def _normalize_method(method: Optional[str], default: str = "linear") -> str:
+def _normalize_method(method: str | None, default: str = "linear") -> str:
     chosen = default if method is None else str(method).strip().lower()
     if chosen not in VALID_METHODS:
         supported = ", ".join(sorted(VALID_METHODS))
@@ -75,7 +76,7 @@ def _normalize_method(method: Optional[str], default: str = "linear") -> str:
 
 
 def _normalize_precision(
-    precision: Optional[str],
+    precision: str | None,
     default: str = "auto",
 ) -> str:
     chosen = default if precision is None else str(precision).strip().lower()
@@ -104,7 +105,7 @@ def _precision_dtypes(dtype: np.dtype, precision: str) -> tuple[np.dtype, np.dty
 def _prepare_core_input(
     arr_in: np.ndarray,
     precision_name: str,
-) -> tuple[np.ndarray, np.dtype, Optional[bool]]:
+) -> tuple[np.ndarray, np.dtype, bool | None]:
     """Return (array_for_core, public_dtype, output_double_override).
 
     Avoids copying float32/float64 inputs when the requested public output
@@ -137,7 +138,7 @@ def _is_supported_reduced_grid(attrs: Mapping[str, Any]) -> bool:
     return False
 
 
-def _extract_lat_1d(values: Any, target_size: int) -> Optional[np.ndarray]:
+def _extract_lat_1d(values: Any, target_size: int) -> np.ndarray | None:
     """Normalise latitude coordinate to a 1D array of length target_size.
 
     Accepts either a 1D latitude vector or a 2D/ND mesh that can be
@@ -160,7 +161,7 @@ def _require_xarray():
     providing a clear error message when xarray-specific functions are used.
     """
     try:
-        import xarray as xr  # type: ignore[import]
+        import xarray as xr
     except ImportError as exc:  # pragma: no cover - import error path
         raise ImportError(
             "xarray is required for xarray-based APIs; "
@@ -228,7 +229,7 @@ class GaussRegularizer:
 
     method: str = "linear"
     precision: PrecisionMode = "auto"
-    grid_number: Optional[int] = None
+    grid_number: int | None = None
     cache: bool = False
     max_plan_cache: int = 100000
     _xarray_plan_cache: dict[tuple, dict[str, Any]] = field(
@@ -244,9 +245,9 @@ class GaussRegularizer:
 
     def _build_xarray_plan(
         self,
-        dataarray: "xr.DataArray",
-        nlon: Optional[int],
-        grid_type_hint: Optional[str],
+        dataarray: xr.DataArray,
+        nlon: int | None,
+        grid_type_hint: str | None,
     ) -> dict[str, Any]:
         attrs = dict(dataarray.attrs)
         hint = None if grid_type_hint is None else str(
@@ -353,14 +354,14 @@ class GaussRegularizer:
         values: np.ndarray,
         pl: Iterable[int],
         missval: float,
-        nlon: Optional[int] = None,
-        grid_number: Optional[int] = None,
+        nlon: int | None = None,
+        grid_number: int | None = None,
         xfirst: float = 0.0,
         xlast: float = 359.9999,
-        method: Optional[str] = None,
+        method: str | None = None,
         fast: bool = True,
-        precision: Optional[PrecisionMode] = None,
-    ) -> Tuple[np.ndarray, np.ndarray]:
+        precision: PrecisionMode | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Interpolate a flat reduced Gaussian array to a regular longitude grid.
 
         Parameters
@@ -481,13 +482,13 @@ class GaussRegularizer:
 
     def regularize_xarray(
         self,
-        dataarray: "xr.DataArray",
-        nlon: Optional[int] = None,
-        method: Optional[str] = None,
-        grid_type_hint: Optional[str] = None,
+        dataarray: xr.DataArray,
+        nlon: int | None = None,
+        method: str | None = None,
+        grid_type_hint: str | None = None,
         fast: bool = True,
-        precision: Optional[PrecisionMode] = None,
-    ) -> "xr.DataArray":
+        precision: PrecisionMode | None = None,
+    ) -> xr.DataArray:
         """Interpolate an xarray DataArray from reduced to regular Gaussian grid.
 
         The DataArray must carry ``GRIB_pl`` in its ``.attrs`` (present by
@@ -564,7 +565,6 @@ class GaussRegularizer:
         attrs = dict(plan["attrs"])
         pl = plan["pl"]
         missval = float(plan["missval"])
-        np_value = int(plan["np_value"])
         nlon_val = int(plan["nlon"])
         expected = int(plan["expected"])
         lead_dims = list(plan["lead_dims"])
@@ -630,13 +630,13 @@ class GaussRegularizer:
 
     def regularize_dataset(
         self,
-        dataset: "xr.Dataset",
-        nlon: Optional[int] = None,
-        method: Optional[str] = None,
-        grid_type_hint: Optional[str] = None,
+        dataset: xr.Dataset,
+        nlon: int | None = None,
+        method: str | None = None,
+        grid_type_hint: str | None = None,
         fast: bool = True,
-        precision: Optional[PrecisionMode] = None,
-    ) -> "xr.Dataset":
+        precision: PrecisionMode | None = None,
+    ) -> xr.Dataset:
         """Interpolate all convertible variables in an xarray Dataset.
 
         Variables that do not look like reduced Gaussian fields are kept
@@ -644,9 +644,9 @@ class GaussRegularizer:
         dataset attributes, that metadata is propagated to each variable before
         conversion.
         """
-        xr = _require_xarray()
+        xr_mod = _require_xarray()
 
-        if not isinstance(dataset, xr.Dataset):
+        if not isinstance(dataset, xr_mod.Dataset):
             raise TypeError("dataset must be an xarray.Dataset")
 
         out_vars: dict[str, xr.DataArray] = {}
@@ -673,7 +673,7 @@ class GaussRegularizer:
                 precision=precision,
             )
 
-        out_ds = xr.Dataset(out_vars, attrs=dict(dataset.attrs))
+        out_ds = xr_mod.Dataset(out_vars, attrs=dict(dataset.attrs))
         out_ds.attrs["gaussregular_converted"] = "reduced_to_regular_dataset"
         out_ds.attrs["gaussregular_mode"] = _normalize_method(
             method, default=self.method)
@@ -683,7 +683,7 @@ class GaussRegularizer:
         self,
         data: Any,
         **kwargs: Any,
-    ) -> Union["xr.Dataset", "xr.DataArray", Tuple[np.ndarray, np.ndarray]]:
+    ) -> xr.Dataset | xr.DataArray | tuple[np.ndarray, np.ndarray]:
         """Auto-detect input type and delegate to the appropriate method.
 
         Parameters
@@ -739,12 +739,12 @@ def regularize_values(
     missval: float,
     method: str = "linear",
     precision: PrecisionMode = "auto",
-    nlon: Optional[int] = None,
-    grid_number: Optional[int] = None,
+    nlon: int | None = None,
+    grid_number: int | None = None,
     xfirst: float = 0.0,
     xlast: float = 359.9999,
     fast: bool = True,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Module-level shortcut: see :meth:`GaussRegularizer.regularize_values`.
 
     Parameters
@@ -794,13 +794,13 @@ def regularize_values(
 
 
 def regularize_xarray(
-    dataarray: "xr.DataArray",
+    dataarray: xr.DataArray,
     method: str = "linear",
     precision: PrecisionMode = "auto",
-    nlon: Optional[int] = None,
-    grid_type_hint: Optional[str] = None,
+    nlon: int | None = None,
+    grid_type_hint: str | None = None,
     fast: bool = True,
-) -> "xr.DataArray":
+) -> xr.DataArray:
     """Module-level shortcut: see :meth:`GaussRegularizer.regularize_xarray`.
 
     Parameters
@@ -836,13 +836,13 @@ def regularize_xarray(
 
 
 def regularize_dataset(
-    dataset: "xr.Dataset",
+    dataset: xr.Dataset,
     method: str = "linear",
     precision: PrecisionMode = "auto",
-    nlon: Optional[int] = None,
-    grid_type_hint: Optional[str] = None,
+    nlon: int | None = None,
+    grid_type_hint: str | None = None,
     fast: bool = True,
-) -> "xr.Dataset":
+) -> xr.Dataset:
     """Module-level shortcut: see :meth:`GaussRegularizer.regularize_dataset`."""
     return _DEFAULT.regularize_dataset(
         dataset,

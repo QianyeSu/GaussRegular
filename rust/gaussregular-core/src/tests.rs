@@ -66,8 +66,16 @@ fn test_f32_uses_strict_f64_math_and_matches_f64() {
     let mut out_f64 = vec![0.0_f64; 3 * nlon];
 
     regularize_values_into(&vals_f32, &pl, f64::NAN, false, nlon, true, &mut out_f32).unwrap();
-    regularize_values_into(&vals_f32, &pl, f64::NAN, false, nlon, true, &mut out_f32_to_f64)
-        .unwrap();
+    regularize_values_into(
+        &vals_f32,
+        &pl,
+        f64::NAN,
+        false,
+        nlon,
+        true,
+        &mut out_f32_to_f64,
+    )
+    .unwrap();
     regularize_values_into(&vals_f64, &pl, f64::NAN, false, nlon, true, &mut out_f64).unwrap();
 
     // f32 -> f64 direct output must match f64 -> f64 bit-for-bit!
@@ -82,7 +90,16 @@ fn test_f32_uses_strict_f64_math_and_matches_f64() {
 fn test_missing_values_linear_and_nearest_nan_and_sentinel() {
     let pl = vec![4, 4];
     // Row 0: one missing at index 1; Row 1: all missing
-    let vals_nan = vec![1.0, f64::NAN, 3.0, 4.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN];
+    let vals_nan = vec![
+        1.0,
+        f64::NAN,
+        3.0,
+        4.0,
+        f64::NAN,
+        f64::NAN,
+        f64::NAN,
+        f64::NAN,
+    ];
     let mut out_lin = vec![0.0_f64; 2 * 8];
     regularize_values_into(&vals_nan, &pl, f64::NAN, false, 8, false, &mut out_lin).unwrap();
     // Row 0: i=0 -> 1.0; i=1 (between 0,1) -> 1.0; i=2 (idx 1,2) -> 3.0; i=3 (idx 1,2) -> 3.0
@@ -113,8 +130,17 @@ fn test_parallel_batch_matches_single() {
         .collect();
 
     let mut out_batch = vec![0.0_f64; batch * pl.len() * nlon];
-    regularize_batch_into(&vals, batch, &pl, f64::NAN, false, nlon, true, &mut out_batch)
-        .unwrap();
+    regularize_batch_into(
+        &vals,
+        batch,
+        &pl,
+        f64::NAN,
+        false,
+        nlon,
+        true,
+        &mut out_batch,
+    )
+    .unwrap();
 
     for b in 0..batch {
         let mut single = vec![0.0_f64; pl.len() * nlon];
@@ -143,8 +169,7 @@ fn test_validation_errors() {
             .is_err()
     );
     assert!(
-        regularize_values_into(&[1.0; 3], &[4], f64::NAN, false, 8, true, &mut out[..8])
-            .is_err()
+        regularize_values_into(&[1.0; 3], &[4], f64::NAN, false, 8, true, &mut out[..8]).is_err()
     );
 }
 

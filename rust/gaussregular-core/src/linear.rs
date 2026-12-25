@@ -23,11 +23,7 @@ pub(crate) fn row_has_missing<T: Scalar>(src: &[T], missval: f64, missval_is_nan
 }
 
 #[inline(always)]
-pub(crate) fn row_has_any_valid<T: Scalar>(
-    src: &[T],
-    missval: f64,
-    missval_is_nan: bool,
-) -> bool {
+pub(crate) fn row_has_any_valid<T: Scalar>(src: &[T], missval: f64, missval_is_nan: bool) -> bool {
     if missval_is_nan {
         src.iter().any(|&v| !v.to_f64().is_nan())
     } else {
@@ -40,9 +36,8 @@ pub(crate) fn copy_or_cast_row<In: Scalar, Out: Scalar>(src: &[In], dst: &mut [O
     if TypeId::of::<In>() == TypeId::of::<Out>() {
         // SAFETY: TypeId equality guarantees In and Out have identical size, alignment,
         // and representation, and src.len() == dst.len().
-        let src_bytes = unsafe {
-            std::slice::from_raw_parts(src.as_ptr() as *const Out, src.len())
-        };
+        let src_bytes =
+            unsafe { std::slice::from_raw_parts(src.as_ptr() as *const Out, src.len()) };
         dst.copy_from_slice(src_bytes);
     } else {
         for (d, &s) in dst.iter_mut().zip(src.iter()) {
@@ -75,7 +70,9 @@ pub(crate) fn regularize_row_linear<In: Scalar, Out: Scalar>(
 ) {
     let src_n = src.len();
     let dst_n = dst.len();
-    debug_assert!(src_n > 0 && dst_n > 0);
+    if src_n == 0 || dst_n == 0 {
+        return;
+    }
 
     if src_n == dst_n {
         copy_or_cast_row(src, dst);
@@ -93,9 +90,14 @@ pub(crate) fn regularize_row_linear<In: Scalar, Out: Scalar>(
                 let i0 = x as usize;
                 let t = x - (i0 as f64);
                 let i1 = if i0 + 1 < src_n { i0 + 1 } else { 0 };
-                // SAFETY: `in_bounds` proves `i0 <= max_i0 < src_n`, and `i1` is either `i0 + 1 < src_n` or `0 < src_n`.
-                let v0 = unsafe { src.get_unchecked(i0) }.to_f64();
-                let v1 = unsafe { src.get_unchecked(i1) }.to_f64();
+                // SAFETY: `in_bounds` proves `i0 <= max_i0 < src_n`, and `i1` is either
+                // `i0 + 1 < src_n` or `0 < src_n` (since `src_n > 0`).
+                let (v0, v1) = unsafe {
+                    (
+                        src.get_unchecked(i0).to_f64(),
+                        src.get_unchecked(i1).to_f64(),
+                    )
+                };
                 *out = Out::from_f64(v0 * (1.0 - t) + v1 * t);
             }
         } else {
@@ -119,9 +121,9 @@ pub(crate) fn regularize_row_linear<In: Scalar, Out: Scalar>(
             let i0 = x as usize;
             let t = x - (i0 as f64);
             let i1 = if i0 + 1 < src_n { i0 + 1 } else { 0 };
-            // SAFETY: `in_bounds` proves `i0 < src_n`, and `i1 < src_n`.
-            let s0 = unsafe { *src.get_unchecked(i0) };
-            let s1 = unsafe { *src.get_unchecked(i1) };
+            // SAFETY: `in_bounds` proves `i0 < src_n`, and `i1` is either
+            // `i0 + 1 < src_n` or `0 < src_n` (since `src_n > 0`).
+            let (s0, s1) = unsafe { (*src.get_unchecked(i0), *src.get_unchecked(i1)) };
             let v0 = s0.to_f64();
             let v1 = s1.to_f64();
             let m0 = is_missing(v0, missval, missval_is_nan);

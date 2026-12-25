@@ -1,8 +1,11 @@
 [package]
 name = "gaussregular-py"
-version = "0.2.0"
-edition = "2021"
-license = "BSD-3-Clause"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "PyO3 Python extension module for gaussregular"
 
 [lib]
 name = "_core"
@@ -12,3 +15,6 @@ crate-type = ["cdylib"]
 gaussregular-core = { path = "../gaussregular-core" }
 pyo3 = { version = "0.30", features = ["extension-module"] }
 numpy = "0.30"
+
+[lints]
+workspace = true

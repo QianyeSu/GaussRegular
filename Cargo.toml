@@ -5,11 +5,35 @@ members = [
 ]
 resolver = "2"
 
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "BSD-3-Clause"
+authors = ["Qianye Su <suqianye2000@gmail.com>"]
+repository = "https://github.com/QianyeSu/GaussRegular"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.fast-test]
+inherits = "dev"
+opt-level = 0
+debug = 0
+incremental = true
+lto = false
+codegen-units = 256
+
+[profile.fast-test.package."*"]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 16
-incremental = true
+codegen-units = 4
+incremental = false
 strip = "symbols"
 
 [profile.dist]
