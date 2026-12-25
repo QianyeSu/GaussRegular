@@ -16,13 +16,14 @@ except ImportError:  # pragma: no cover - optional dependency in CI
     xr = None
 
 
-C_ORACLE_PATH = Path("/Volumes/CargoRAM/gauss_c_oracle/_core_c.so")
-
-
 def _load_c_oracle():
-    if not C_ORACLE_PATH.is_file():
+    oracle_env = os.environ.get("GAUSSREGULAR_C_ORACLE", "").strip()
+    if not oracle_env:
         return None
-    spec = importlib.util.spec_from_file_location("_core", str(C_ORACLE_PATH))
+    oracle_path = Path(oracle_env)
+    if not oracle_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_core", str(oracle_path))
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)

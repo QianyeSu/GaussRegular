@@ -1,4 +1,4 @@
-from ._core import GaussianRegridder
+from ._core import GaussianRegridder, __version__ as __version__
 from .api import (
     GRID_TYPE_FULL_NAMES,
     GaussRegularizer,
@@ -16,5 +16,4 @@ __all__ = [
     "regularize_xarray",
 ]
 
-__version__ = "0.2.0.dev0"
 __author__ = "Qianye Su"

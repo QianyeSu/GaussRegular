@@ -14,7 +14,9 @@ pub(crate) fn regularize_row_nearest<In: Scalar, Out: Scalar>(
 ) {
     let src_n = src.len();
     let dst_n = dst.len();
-    debug_assert!(src_n > 0 && dst_n > 0);
+    if src_n == 0 || dst_n == 0 {
+        return;
+    }
 
     if src_n == dst_n {
         copy_or_cast_row(src, dst);
